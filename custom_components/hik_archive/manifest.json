@@ -1,7 +1,7 @@
 {
   "domain": "hik_archive",
   "name": "Hik Archive",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "documentation": "https://github.com/Roboct424/ha-hik-archive",
   "issue_tracker": "https://github.com/Roboct424/ha-hik-archive/issues",
   "dependencies": ["http", "frontend"],

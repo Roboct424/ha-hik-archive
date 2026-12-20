@@ -1,0 +1,15 @@
+[Unit]
+Description=DVR TLS proxy (HTTPS -> local HiWatch DVR) for temporary remote access
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/python3 /opt/dvr-tls-proxy/proxy.py
+Restart=always
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

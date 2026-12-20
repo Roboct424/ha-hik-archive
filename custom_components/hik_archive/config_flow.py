@@ -51,17 +51,45 @@ class HikArchiveOptionsFlow(OptionsFlowWithReload):
             url = _normalize_url(user_input.get("url", ""))
             username = (user_input.get("username") or "").strip() or base["username"]
             password = user_input.get("password") or base["password"]
+            vps_host = (user_input.get("vps_host") or "").strip() or "141.133.172.9"
+            vps_token = (user_input.get("vps_token") or "").strip() or base.get("vps_token", "")
             if not re.match(r"^https?://[^/\s]+", url):
                 errors["url"] = "invalid_url"
             else:
                 err = await _validate(self.hass, url, username, password)
                 if err:
                     errors["base"] = err
+            vps_port = base.get("vps_port", 7000)
+            remote_port = base.get("remote_port", 8444)
+            local_port = base.get("local_port", 19443)
+            access_minutes = base.get("access_minutes", 15)
+            try:
+                vps_port = int(str(user_input.get("vps_port") or "7000").strip())
+                remote_port = int(str(user_input.get("remote_port") or "8444").strip())
+                local_port = int(str(user_input.get("local_port") or "19443").strip())
+                access_minutes = int(str(user_input.get("access_minutes") or "15").strip())
+                if not (
+                    1 <= vps_port <= 65535
+                    and 1 <= remote_port <= 65535
+                    and 1 <= local_port <= 65535
+                    and 1 <= access_minutes <= 240
+                ) or remote_port in (22, 80, 443, 7000, 8080, 8443):
+                    raise ValueError
+            except (TypeError, ValueError):
+                errors["base"] = "invalid_tunnel"
             if not errors:
                 return self.async_create_entry(data={
                     "name": name, "url": url, "username": username, "password": password,
+                    "vps_host": vps_host, "vps_port": vps_port, "vps_token": vps_token,
+                    "remote_port": remote_port, "local_port": local_port,
+                    "access_minutes": access_minutes,
                 })
-            base.update({"name": name, "url": url, "username": username, "password": password})
+            base.update({
+                "name": name, "url": url, "username": username, "password": password,
+                "vps_host": vps_host, "vps_port": vps_port, "vps_token": vps_token,
+                "remote_port": remote_port, "local_port": local_port,
+                "access_minutes": access_minutes,
+            })
         return self.async_show_form(step_id="init", data_schema=self._schema(base), errors=errors)
 
     def _schema(self, base: dict):
@@ -71,6 +99,12 @@ class HikArchiveOptionsFlow(OptionsFlowWithReload):
                 probatio.Optional("url", default=base.get("url") or ""): str,
                 probatio.Optional("username", default=base.get("username") or "admin"): str,
                 probatio.Optional("password", default=base.get("password") or ""): str,
+                probatio.Optional("vps_host", default=str(base.get("vps_host") or "141.133.172.9")): str,
+                probatio.Optional("vps_port", default=str(base.get("vps_port") or 7000)): str,
+                probatio.Optional("vps_token", default=str(base.get("vps_token") or "")): str,
+                probatio.Optional("remote_port", default=str(base.get("remote_port") or 8444)): str,
+                probatio.Optional("local_port", default=str(base.get("local_port") or 19443)): str,
+                probatio.Optional("access_minutes", default=str(base.get("access_minutes") or 15)): str,
             }
         )
 

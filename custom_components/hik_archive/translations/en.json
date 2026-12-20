@@ -25,18 +25,33 @@
     "step": {
       "init": {
         "title": "Hik Archive — settings",
+        "description": "Temporary remote access: the «Remote DVR access» switch starts an frpc tunnel on the VPS and closes it automatically after the timeout.",
         "data": {
           "name": "Panel title",
           "url": "DVR address",
           "username": "Username",
-          "password": "Password"
+          "password": "Password",
+          "vps_host": "VPS (frps) host",
+          "vps_port": "VPS (frps) port",
+          "vps_token": "VPS (frps) token",
+          "remote_port": "External VPS port (8444)",
+          "local_port": "Local Pi TLS port (19443)",
+          "access_minutes": "Access duration, minutes (1–240)"
         }
       }
     },
     "error": {
       "invalid_url": "Invalid URL",
       "cannot_connect": "Cannot connect to DVR",
-      "invalid_auth": "Invalid username or password"
+      "invalid_auth": "Invalid username or password",
+      "invalid_tunnel": "Invalid tunnel settings (ports 1–65535, duration 1–240 min, port must not be 22/80/443/7000/8080/8443)"
+    }
+  },
+  "entity": {
+    "switch": {
+      "remote_access": {
+        "name": "Remote DVR access"
+      }
     }
   }
 }

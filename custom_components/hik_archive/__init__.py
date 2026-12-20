@@ -15,6 +15,7 @@ import os
 import re
 import secrets
 import shutil
+import tempfile
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -28,6 +29,7 @@ from homeassistant.components.http import HomeAssistantView
 from homeassistant.components.http.const import KEY_AUTHENTICATED
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
 _LOGGER = logging.getLogger(__name__)
@@ -39,6 +41,13 @@ PANEL_JS_PATH = "/hik_archive/panel.js"
 MAX_CLIP_SECONDS = 1800
 
 
+def _to_int(value, default: int) -> int:
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+
+
 def entry_config(entry) -> dict:
     data = dict(entry.data)
     data.update(entry.options or {})
@@ -47,6 +56,12 @@ def entry_config(entry) -> dict:
         "url": str(data["url"]).rstrip("/"),
         "username": data.get("username") or "admin",
         "password": data.get("password") or "",
+        "vps_host": str(data.get("vps_host") or "141.133.172.9"),
+        "vps_port": _to_int(data.get("vps_port"), 7000),
+        "vps_token": str(data.get("vps_token") or ""),
+        "remote_port": _to_int(data.get("remote_port"), 8444),
+        "local_port": _to_int(data.get("local_port"), 19443),
+        "access_minutes": max(1, _to_int(data.get("access_minutes"), 15)),
     }
 
 
@@ -242,6 +257,202 @@ def find_ffmpeg() -> str | None:
         if c and os.path.isfile(c) and os.access(c, os.X_OK):
             return c
     return None
+
+
+def find_frpc() -> str | None:
+    candidates = [os.environ.get("FRPC_BINARY"), shutil.which("frpc"),
+                  "/config/bin/frpc", "/usr/local/bin/frpc"]
+    for c in candidates:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return None
+
+
+class HikTunnelManager:
+    """Временный frpc-туннель: VPS:remote_port -> Pi 127.0.0.1:local_port (TLS-прокси)."""
+
+    def __init__(self, hass: HomeAssistant, cfg: dict) -> None:
+        self.hass = hass
+        self.cfg = cfg
+        self.entry_id = (hass.data.get(DOMAIN) or {}).get("entry_id") or "hik_archive"
+        self.proc: asyncio.subprocess.Process | None = None
+        self.expires_at = None
+        self._config_path: str | None = None
+        self._unsub_expire = None
+        self._drain_task: asyncio.Task | None = None
+        self._listener = None
+        self._lock = asyncio.Lock()
+
+    @property
+    def is_running(self) -> bool:
+        return self.proc is not None and self.proc.returncode is None
+
+    def set_listener(self, listener) -> None:
+        self._listener = listener
+
+    def _notify(self) -> None:
+        if self._listener is not None:
+            try:
+                self._listener()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def public_urls(self) -> list[str]:
+        port = int(self.cfg.get("remote_port") or 8444)
+        return [f"https://{self.cfg.get('vps_host')}:{port}", f"https://ha.lastoshka.ru:{port}"]
+
+    @staticmethod
+    def _toml(value) -> str:
+        return json.dumps(str(value))
+
+    def _build_config(self) -> str:
+        return (
+            f'serverAddr = {self._toml(self.cfg["vps_host"])}\n'
+            f'serverPort = {int(self.cfg["vps_port"])}\n'
+            'auth.method = "token"\n'
+            f'auth.token = {self._toml(self.cfg["vps_token"])}\n'
+            "loginFailExit = false\n\n"
+            "[[proxies]]\n"
+            'name = "hik-dvr-access"\n'
+            'type = "tcp"\n'
+            'localIP = "127.0.0.1"\n'
+            f'localPort = {int(self.cfg["local_port"])}\n'
+            f'remotePort = {int(self.cfg["remote_port"])}\n'
+        )
+
+    async def _wait_ready(self, proc, timeout: float = 20.0) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        tail: list[str] = []
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise RuntimeError("frpc не подключился за 20 с" + (": " + " | ".join(tail[-3:]) if tail else ""))
+            try:
+                line = await asyncio.wait_for(proc.stdout.readline(), timeout=remaining)
+            except asyncio.TimeoutError as err:
+                raise RuntimeError("frpc не подключился за 20 с" + (": " + " | ".join(tail[-3:]) if tail else "")) from err
+            if not line:
+                raise RuntimeError("frpc завершился" + (": " + " | ".join(tail[-3:]) if tail else ""))
+            clean = re.sub(r"\x1b\[[0-9;]*m", "", line.decode("utf-8", "replace")).strip()
+            if clean:
+                tail.append(clean)
+                _LOGGER.debug("hik_archive frpc: %s", clean)
+            if "start proxy success" in clean:
+                return
+
+    async def _drain(self, proc) -> None:
+        try:
+            while True:
+                line = await proc.stdout.readline()
+                if not line:
+                    break
+                clean = re.sub(r"\x1b\[[0-9;]*m", "", line.decode("utf-8", "replace")).strip()
+                if clean:
+                    _LOGGER.debug("hik_archive frpc: %s", clean)
+        except Exception:  # noqa: BLE001
+            pass
+        if self.proc is proc and proc.returncode is not None:
+            self.hass.async_create_task(self._unexpected_exit(proc))
+
+    async def _unexpected_exit(self, proc) -> None:
+        if self.proc is not proc:
+            return
+        _LOGGER.warning("hik_archive: frpc tunnel exited unexpectedly")
+        await self.async_stop()
+
+    async def async_start(self) -> None:
+        async with self._lock:
+            if self.is_running:
+                return
+            if not self.cfg.get("vps_token"):
+                raise RuntimeError("не задан токен VPS (Настройки → Hik Archive → Настроить)")
+            frpc = find_frpc()
+            if not frpc:
+                raise RuntimeError("frpc не найден (ожидается /config/bin/frpc)")
+            fd, path = tempfile.mkstemp(prefix="hik_frpc_", suffix=".toml", dir="/tmp")
+            try:
+                os.write(fd, self._build_config().encode("utf-8"))
+            finally:
+                os.close(fd)
+            os.chmod(path, 0o600)
+            proc = None
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    frpc, "-c", path,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                    limit=256 * 1024,
+                )
+                await self._wait_ready(proc)
+            except Exception:
+                if proc is not None and proc.returncode is None:
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=3)
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+                raise
+            self.proc = proc
+            self._config_path = path
+            self._drain_task = asyncio.create_task(self._drain(proc))
+            minutes = max(1, int(self.cfg.get("access_minutes") or 15))
+            self.expires_at = dt_util.utcnow() + timedelta(minutes=minutes)
+            self._unsub_expire = async_call_later(self.hass, minutes * 60, self._expired)
+            _LOGGER.info(
+                "hik_archive: remote access opened on %s:%s for %s min",
+                self.cfg.get("vps_host"), self.cfg.get("remote_port"), minutes,
+            )
+            self._notify()
+
+    async def _expired(self, now) -> None:
+        self._unsub_expire = None
+        _LOGGER.info("hik_archive: remote access timeout expired, closing tunnel")
+        await self.async_stop()
+
+    async def async_stop(self) -> None:
+        async with self._lock:
+            if self._unsub_expire is not None:
+                try:
+                    self._unsub_expire()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._unsub_expire = None
+            proc = self.proc
+            self.proc = None
+            self.expires_at = None
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.terminate()
+                except ProcessLookupError:
+                    pass
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=5)
+                except asyncio.TimeoutError:
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=3)
+                    except Exception:  # noqa: BLE001
+                        pass
+            if self._drain_task is not None:
+                self._drain_task.cancel()
+                self._drain_task = None
+            if self._config_path:
+                try:
+                    os.unlink(self._config_path)
+                except OSError:
+                    pass
+                self._config_path = None
+            self._notify()
 
 
 # ---------------- views ----------------
@@ -496,11 +707,17 @@ async def async_setup_entry(hass: HomeAssistant, entry) -> bool:
         hass.http.register_view(HikStreamView(hass))
         data["views"] = True
     _register_panel(hass, cfg)
+    await hass.config_entries.async_forward_entry_setups(entry, ["switch"])
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry) -> bool:
     data = hass.data.get(DOMAIN) or {}
+    manager = data.get("tunnel")
+    if manager is not None:
+        await manager.async_stop()
+        data.pop("tunnel", None)
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, ["switch"])
     data.pop("config", None)
     frontend.async_remove_panel(hass, PANEL_URL_PATH, warn_if_unknown=False)
-    return True
+    return unload_ok
