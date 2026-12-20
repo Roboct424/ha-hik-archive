@@ -1,0 +1,42 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Hik Archive — подключение к регистратору",
+        "description": "Локальный доступ к архиву записей Hikvision/HiWatch по ISAPI (без Hik-Connect и плагинов).",
+        "data": {
+          "name": "Название панели",
+          "url": "Адрес регистратора (http://192.168.1.123)",
+          "username": "Логин",
+          "password": "Пароль"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Регистратор уже настроен — измените параметры в «Настроить»"
+    },
+    "error": {
+      "invalid_url": "Некорректный URL",
+      "cannot_connect": "Не удалось подключиться к регистратору",
+      "invalid_auth": "Неверный логин или пароль"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Hik Archive — настройки",
+        "data": {
+          "name": "Название панели",
+          "url": "Адрес регистратора",
+          "username": "Логин",
+          "password": "Пароль"
+        }
+      }
+    },
+    "error": {
+      "invalid_url": "Некорректный URL",
+      "cannot_connect": "Не удалось подключиться к регистратору",
+      "invalid_auth": "Неверный логин или пароль"
+    }
+  }
+}

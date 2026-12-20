@@ -1,0 +1,13 @@
+{
+  "domain": "hik_archive",
+  "name": "Hik Archive",
+  "version": "1.0.0",
+  "documentation": "https://github.com/Roboct424/ha-hik-archive",
+  "issue_tracker": "https://github.com/Roboct424/ha-hik-archive/issues",
+  "dependencies": ["http", "frontend"],
+  "codeowners": ["@Roboct424"],
+  "requirements": [],
+  "iot_class": "local_push",
+  "config_flow": true,
+  "homeassistant": "2026.10.0"
+}

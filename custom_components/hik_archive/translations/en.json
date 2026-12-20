@@ -1,0 +1,42 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Hik Archive — DVR connection",
+        "description": "Local access to Hikvision/HiWatch recordings archive via ISAPI (no Hik-Connect, no browser plugins).",
+        "data": {
+          "name": "Panel title",
+          "url": "DVR address (http://192.168.1.123)",
+          "username": "Username",
+          "password": "Password"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "DVR is already configured — use Configure to edit"
+    },
+    "error": {
+      "invalid_url": "Invalid URL",
+      "cannot_connect": "Cannot connect to DVR",
+      "invalid_auth": "Invalid username or password"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Hik Archive — settings",
+        "data": {
+          "name": "Panel title",
+          "url": "DVR address",
+          "username": "Username",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "invalid_url": "Invalid URL",
+      "cannot_connect": "Cannot connect to DVR",
+      "invalid_auth": "Invalid username or password"
+    }
+  }
+}
